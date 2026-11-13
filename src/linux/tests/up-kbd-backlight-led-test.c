@@ -84,6 +84,25 @@ write_attribute (const gchar *directory, const gchar *name, const gchar *value)
 }
 
 /**
+ * modify_attribute:
+ *
+ * Overwrite an existing LED attribute in place, mimicking an external writer
+ * (e.g. the kernel or another process) changing the sysfs brightness. The
+ * in-place write - matching upower's own writer - produces an inotify
+ * modification the file monitor reports as a "changed" event.
+ **/
+static void
+modify_attribute (const gchar *directory, const gchar *name, const gchar *value)
+{
+	g_autofree gchar *path = g_build_filename (directory, name, NULL);
+	g_autoptr (GError) error = NULL;
+
+	g_assert_true (g_file_set_contents_full (path, value, -1,
+						 G_FILE_SET_CONTENTS_ONLY_EXISTING, 0644, &error));
+	g_assert_no_error (error);
+}
+
+/**
  * remove_attribute:
  *
  * Remove a simulated LED attribute after the device has been destroyed.
@@ -94,6 +113,31 @@ remove_attribute (const gchar *directory, const gchar *name)
 	g_autofree gchar *path = g_build_filename (directory, name, NULL);
 
 	g_assert_cmpint (g_remove (path), ==, 0);
+}
+
+/**
+ * on_brightness_changed:
+ *
+ * Count the device's own brightness-changed notifications.
+ **/
+static void
+on_brightness_changed (gpointer instance, gint value, gpointer user_data)
+{
+	guint *count = user_data;
+	(*count)++;
+}
+
+/**
+ * on_test_deadline:
+ *
+ * Bound the wait for an asynchronous file-monitor event.
+ **/
+static gboolean
+on_test_deadline (gpointer user_data)
+{
+	gboolean *timed_out = user_data;
+	*timed_out = TRUE;
+	return G_SOURCE_CONTINUE;
 }
 
 /**
@@ -238,6 +282,66 @@ up_test_kbd_backlight_clamp_to_max_brightness (KbdBacklightFixture *fixture, gco
 	g_object_get (fixture->device, "brightness", &brightness, NULL);
 	g_assert_cmpint (brightness, ==, 100);
 }
+/**
+ * up_test_kbd_backlight_external_change:
+ *
+ * An externally-written brightness is reported to the device's brightness
+ * property, and the change is applied quietly.
+ **/
+static void
+up_test_kbd_backlight_external_change (void)
+{
+	GMainContext *context = g_main_context_default ();
+	g_autoptr (GError) error = NULL;
+	g_autofree gchar *directory = g_dir_make_tmp ("upower_kbd_backlight_XXXXXX", &error);
+	g_autoptr (GObject) native = NULL;
+	g_autoptr (UpDeviceKbdBacklight) device = NULL;
+	guint changed_signals = 0;
+	gboolean timed_out = FALSE;
+	guint timeout_id;
+	gint brightness = -1;
+	gint max_brightness = -1;
+
+	g_assert_no_error (error);
+	write_attribute (directory, "max_brightness", "100");
+	write_attribute (directory, "brightness", "50");
+
+	native = g_object_new (G_TYPE_OBJECT, NULL);
+	g_object_set_data_full (native, "native-path", g_strdup (directory), g_free);
+	device = g_object_new (UP_TYPE_KBD_BACKLIGHT_LED, "native", native, NULL);
+
+	/* coldplug seeds the properties and installs the brightness monitor. */
+	g_assert_true (UP_DEVICE_KBD_BACKLIGHT_GET_CLASS (device)->coldplug (device));
+	g_object_get (device, "brightness", &brightness, "max-brightness", &max_brightness, NULL);
+	g_assert_cmpint (brightness, ==, 50);
+	g_assert_cmpint (max_brightness, ==, 100);
+
+	g_signal_connect (device, "brightness-changed",
+			  G_CALLBACK (on_brightness_changed), &changed_signals);
+
+	/* An external writer (not upower) changes the sysfs brightness. */
+	modify_attribute (directory, "brightness", "80");
+
+	/* The file monitor delivers the change asynchronously; pump the context
+	 * until it arrives or the deadline elapses. */
+	timeout_id = g_timeout_add_seconds (5, on_test_deadline, &timed_out);
+	do {
+		g_main_context_iteration (context, TRUE);
+		g_object_get (device, "brightness", &brightness, NULL);
+	} while (brightness != 80 && !timed_out);
+	g_source_remove (timeout_id);
+
+	g_clear_object (&device);
+	remove_attribute (directory, "brightness");
+	remove_attribute (directory, "max_brightness");
+	g_assert_cmpint (g_rmdir (directory), ==, 0);
+
+	g_assert_false (timed_out);
+	/* The external value is reported to the brightness property.*/
+	g_assert_cmpint (brightness, ==, 80);
+	/* External change does not trigger a composite update. */
+	g_assert_cmpint (changed_signals, ==, 0);
+}
 
 int
 main (int argc, char **argv)
@@ -261,6 +365,7 @@ main (int argc, char **argv)
 		    up_test_kbd_backlight_setup,
 		    up_test_kbd_backlight_clamp_to_max_brightness,
 		    up_test_kbd_backlight_teardown);
+	g_test_add_func ("/kbd-backlight/external-change", up_test_kbd_backlight_external_change);
 
 	return g_test_run ();
 }

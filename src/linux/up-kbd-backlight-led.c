@@ -46,10 +46,11 @@ struct UpKbdBacklightLedPrivate
 	gint			 fd_hw_changed;
 	GIOChannel		*channel_hw_changed;
 	guint			 watch_id;
+	GFileMonitor		*monitor_brightness;
+	gulong			 brightness_watch_id;
 };
 
 G_DEFINE_TYPE_WITH_PRIVATE (UpKbdBacklightLed, up_kbd_backlight_led, UP_TYPE_DEVICE_KBD_BACKLIGHT)
-
 
 /**
  * up_kbd_backlight_led_brightness_write:
@@ -68,7 +69,9 @@ up_kbd_backlight_led_brightness_write (UpDeviceKbdBacklight *kbd_backlight, cons
 	kbd = UP_KBD_BACKLIGHT_LED (kbd_backlight);
 	priv = up_kbd_backlight_led_get_instance_private (kbd);
 
-	g_string_printf (value_str, "%d", CLAMP (value, 0, priv->max_brightness));
+	value = CLAMP (value, 0, priv->max_brightness);
+
+	g_string_printf (value_str, "%d", value);
 	if (!g_file_set_contents_full (native_path, value_str->str, value_str->len,
 				       G_FILE_SET_CONTENTS_ONLY_EXISTING, 0644, NULL)) {
 		g_debug ("Failed on setting keyboard backlight LED brightness: %s", native_path);
@@ -107,6 +110,83 @@ up_kbd_backlight_led_brightness_read (UpDeviceKbdBacklight *kbd_backlight, const
 }
 
 /**
+ * up_kbd_backlight_led_watch_cb:
+ *
+ * This function is called when the brightness of the LED device was changed
+ * externally by the user or another program.
+ **/
+static void
+up_kbd_backlight_led_watch_cb (GFileMonitor *monitor, GFile *file, GFile *other_file,
+			       GFileMonitorEvent event_type, gpointer user_data)
+{
+	UpDeviceKbdBacklight *kbd_backlight;
+	UpKbdBacklightLed *kbd;
+	UpKbdBacklightLedPrivate *priv;
+	g_autofree gchar *path = g_file_get_path (file);
+	gint brightness = -1;
+
+	g_return_if_fail (UP_IS_DEVICE_KBD_BACKLIGHT (user_data));
+
+	kbd_backlight = UP_DEVICE_KBD_BACKLIGHT (user_data);
+	kbd = UP_KBD_BACKLIGHT_LED (kbd_backlight);
+	priv = up_kbd_backlight_led_get_instance_private (kbd);
+
+	switch (event_type) {
+	case G_FILE_MONITOR_EVENT_CHANGES_DONE_HINT:
+		brightness = up_kbd_backlight_led_brightness_read (kbd_backlight, path);
+		if (brightness < 0)
+			 break;
+
+		up_device_kbd_backlight_report (kbd_backlight, priv->max_brightness,
+						brightness, FALSE);
+
+		g_debug ("external brightness change detected: %s to %d", path, brightness);
+		break;
+	default:
+		g_debug ("external brightness change event %d occurred on %s", event_type, path);
+		break;
+	}
+}
+
+static void
+up_kbd_backlight_led_setup_brightness_watch (UpDeviceKbdBacklight *kbd_backlight, const gchar *filename_brightness)
+{
+	UpKbdBacklightLed *kbd = UP_KBD_BACKLIGHT_LED (kbd_backlight);
+	UpKbdBacklightLedPrivate *priv = up_kbd_backlight_led_get_instance_private (kbd);
+	g_autoptr(GFile) brightness_file = NULL;
+	g_autoptr(GError) error = NULL;
+
+	brightness_file = g_file_new_for_path (filename_brightness);
+	priv->monitor_brightness = g_file_monitor_file (brightness_file,
+							G_FILE_MONITOR_NONE,
+							NULL,
+							&error);
+	if (priv->monitor_brightness == NULL) {
+		g_warning ("failed to monitor keyboard backlight brightness file %s: %s",
+			   filename_brightness, error->message);
+		return;
+	}
+
+	priv->brightness_watch_id = g_signal_connect (priv->monitor_brightness, "changed",
+						      G_CALLBACK (up_kbd_backlight_led_watch_cb), kbd_backlight);
+}
+
+static void
+up_kbd_backlight_led_stop_brightness_watch (UpDeviceKbdBacklight *kbd_backlight)
+{
+	UpKbdBacklightLed *kbd = UP_KBD_BACKLIGHT_LED (kbd_backlight);
+	UpKbdBacklightLedPrivate *priv = up_kbd_backlight_led_get_instance_private (kbd);
+
+	if (priv->monitor_brightness == NULL)
+		return;
+
+	g_signal_handler_disconnect (priv->monitor_brightness, priv->brightness_watch_id);
+	priv->brightness_watch_id = 0;
+	g_object_unref (priv->monitor_brightness);
+	priv->monitor_brightness = NULL;
+}
+
+/**
  * up_kbd_backlight_led_set_brightness:
  *
  * Set the brightness.
@@ -125,9 +205,13 @@ up_kbd_backlight_led_set_brightness (UpDeviceKbdBacklight *kbd_backlight, gint v
 	native_path = up_native_get_native_path (native);
 	g_return_val_if_fail (native_path != NULL, FALSE);
 
+	up_kbd_backlight_led_stop_brightness_watch (kbd_backlight);
+
 	filename = g_build_filename (native_path, "brightness", NULL);
 
 	ret = up_kbd_backlight_led_brightness_write (kbd_backlight, filename, value);
+
+	up_kbd_backlight_led_setup_brightness_watch (kbd_backlight, filename);
 
 	return ret;
 }
@@ -227,7 +311,8 @@ up_kbd_backlight_led_event_io (GIOChannel *channel, GIOCondition condition, gpoi
 		goto remove_watch;
 
 	up_device_kbd_backlight_emit_change (kbd_backlight, brightness, "internal");
-	up_device_kbd_backlight_report (kbd_backlight, priv->max_brightness, brightness, TRUE);
+	up_device_kbd_backlight_report (kbd_backlight, priv->max_brightness,
+					brightness, TRUE);
 
 	return G_SOURCE_CONTINUE;
 
@@ -281,7 +366,10 @@ up_kbd_backlight_led_coldplug (UpDeviceKbdBacklight *kbd_backlight)
 						 up_kbd_backlight_led_event_io, kbd_backlight);
 	}
 
-	up_device_kbd_backlight_report (kbd_backlight, priv->max_brightness, priv->brightness, FALSE);
+	up_kbd_backlight_led_setup_brightness_watch (kbd_backlight, filename_brightness);
+
+	up_device_kbd_backlight_report (kbd_backlight, priv->max_brightness,
+					priv->brightness, FALSE);
 
 	return TRUE;
 }
@@ -307,6 +395,11 @@ up_kbd_backlight_led_finalize (GObject *object)
 	if (priv->channel_hw_changed) {
 		g_io_channel_shutdown (priv->channel_hw_changed, FALSE, NULL);
 		g_io_channel_unref (priv->channel_hw_changed);
+	}
+
+	if (priv->monitor_brightness) {
+		g_file_monitor_cancel (priv->monitor_brightness);
+		g_object_unref (priv->monitor_brightness);
 	}
 
 	if (priv->fd_hw_changed >= 0)
