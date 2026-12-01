@@ -432,4 +432,5 @@ static void
 up_kbd_backlight_led_init (UpKbdBacklightLed *kbd_backlight)
 {
 	kbd_backlight->priv = up_kbd_backlight_led_get_instance_private (kbd_backlight);
+	kbd_backlight->priv->fd_hw_changed = -1;
 }
