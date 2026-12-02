@@ -645,17 +645,41 @@ up_device_supply_battery_set_battery_charge_types (UpDevice *device,
 	return TRUE;
 }
 
+typedef struct {
+	const gchar *type;
+	const gchar *filename;
+	guint	     value;
+} UpChargeThresholdWrite;
+
+static gboolean
+up_device_supply_battery_write_charge_threshold(UpDevice *device, UpChargeThresholdWrite *tdata, GError **error) {
+	g_autoptr (GString) value_str = NULL;
+
+	value_str = g_string_new (NULL);
+
+	/* The debug log is used for integration tests to verify the write order */
+	g_debug ("Writing charge threshold: type=%s, value=%u", tdata->type, tdata->value);
+	g_string_printf (value_str, "%d", CLAMP (tdata->value, 0, 100));
+	if (!g_file_set_contents_full (tdata->filename, value_str->str, value_str->len,
+				       G_FILE_SET_CONTENTS_ONLY_EXISTING, 0644, error))
+		return FALSE;
+	return TRUE;
+}
+
 static gboolean
 up_device_supply_battery_set_battery_charge_thresholds(UpDevice *device, guint start, guint end, GError **error) {
 	guint err_count = 0;
+	guint attempted = (start != G_MAXUINT) + (end != G_MAXUINT);
 	GUdevDevice *native;
 	UpDeviceSupplyBattery *self = UP_DEVICE_SUPPLY_BATTERY (device);
 	g_autofree gchar *native_path = NULL;
 	g_autofree gchar *start_filename = NULL;
 	g_autofree gchar *end_filename = NULL;
-	g_autoptr (GString) start_str = g_string_new (NULL);
-	g_autoptr (GString) end_str = g_string_new (NULL);
 	UpDeviceChargeStrategies charge_type_enum;
+	UpChargeThresholdWrite start_write;
+	UpChargeThresholdWrite end_write;
+	GList *writes = NULL, *lp;
+	gint cur_start, cur_end;
 
 	native = G_UDEV_DEVICE (up_device_get_native (device));
 	native_path = up_device_supply_device_path (native);
@@ -680,25 +704,67 @@ up_device_supply_battery_set_battery_charge_thresholds(UpDevice *device, guint s
 		return TRUE;
 	}
 
-	if (start != G_MAXUINT) {
-		g_string_printf (start_str, "%d", CLAMP (start, 0, 100));
-		if (!g_file_set_contents_full (start_filename, start_str->str, start_str->len,
-					  G_FILE_SET_CONTENTS_ONLY_EXISTING, 0644, NULL))
-			err_count++;
-	} else {
-		g_debug ("Ignore charge_control_start_threshold setting");
+	if (start != G_MAXUINT && end != G_MAXUINT && end <= start) {
+		g_set_error_literal (error, G_IO_ERROR,
+				     G_IO_ERROR_INVALID_ARGUMENT,
+				     "start threshold is greater than end threshold");
+		return FALSE;
 	}
 
-	if (end != G_MAXUINT) {
-		g_string_printf (end_str, "%d", CLAMP (end, 0, 100));
-		if (!g_file_set_contents_full (end_filename, end_str->str, end_str->len,
-					  G_FILE_SET_CONTENTS_ONLY_EXISTING, 0644, NULL))
-			err_count++;
-	} else {
-		g_debug ("Ignore charge_control_end_threshold setting");
+	start_write = (UpChargeThresholdWrite) { "start", start_filename, start };
+	end_write = (UpChargeThresholdWrite) { "end", end_filename, end };
+	writes = g_list_append (writes, &start_write);
+	writes = g_list_append (writes, &end_write);
+
+	lp = writes;
+	while (lp != NULL) {
+		UpChargeThresholdWrite *tdata = lp->data;
+
+		if (tdata->value == G_MAXUINT) {
+			writes = g_list_remove (writes, lp->data);
+			lp = writes;
+			g_debug ("Skipping charge threshold write for type=%s, value=%u", tdata->type, tdata->value);
+			continue;
+		}
+
+		cur_start = g_udev_device_get_sysfs_attr_as_int_uncached (native, "charge_control_start_threshold");
+		cur_end =  g_udev_device_get_sysfs_attr_as_int_uncached (native, "charge_control_end_threshold");
+
+		if (g_strcmp0 (tdata->type, "start") == 0)
+		{
+			if (start < cur_end) {
+				if (!up_device_supply_battery_write_charge_threshold(device, tdata, NULL))
+					err_count++;
+				writes = g_list_remove (writes, lp->data);
+				lp = writes;
+				continue;
+			}
+		}
+		if (g_strcmp0 (tdata->type, "end") == 0)
+		{
+			if (end > cur_start) {
+				if (!up_device_supply_battery_write_charge_threshold(device, tdata, NULL))
+					err_count++;
+				writes = g_list_remove (writes, lp->data);
+				lp = writes;
+				continue;
+			}
+		}
+		lp = lp->next;
 	}
 
-	if (err_count == 2) {
+	/* After writing all possible thresholds, the list should be empty. */
+	if (writes != NULL) {
+		g_set_error_literal (error, G_IO_ERROR,
+				     G_IO_ERROR_INVALID_ARGUMENT,
+				     "requested charge threshold conflicts with the current thresholds");
+		g_list_free (writes);
+		return FALSE;
+	}
+
+	g_list_free (writes);
+
+	if (attempted > 0 && err_count == attempted) {
 		g_set_error_literal (error, G_IO_ERROR,
 				     G_IO_ERROR_FAILED, "Failed to set charge control thresholds");
 		return FALSE;

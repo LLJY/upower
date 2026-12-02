@@ -2748,6 +2748,114 @@ class Tests(dbusmock.DBusTestCase):
         with open("/sys/class/power_supply/BAT0/charge_control_end_threshold") as fp:
             self.assertEqual(fp.read(), "100")
 
+    def _check_charge_limit_write_order(
+        self, initial_start, initial_end, limit_start, limit_end, expected_order
+    ):
+        """Enable charge limits on a battery whose sysfs thresholds currently
+        hold initial_start/initial_end and whose desired thresholds (from the
+        CHARGE_LIMIT hwdb property) are limit_start/limit_end.
+
+        The kernel driver refuses a write that would momentarily leave
+        start >= end in sysfs, so the daemon must pick the write order based on
+        the values currently stored there. Both files must end up holding the
+        requested thresholds, and the daemon must emit its per-write debug lines
+        in expected_order, a list of ("start"|"end", value) tuples in the order
+        the two thresholds are expected to be written.
+        """
+
+        self.polkit_obj.SetAllowed(["org.freedesktop.UPower.enable-charging-limit"])
+
+        self.testbed.add_device(
+            "power_supply",
+            "BAT0",
+            None,
+            [
+                "type",
+                "Battery",
+                "present",
+                "1",
+                "status",
+                "unknown",
+                "energy_full",
+                "60000000",
+                "energy_full_design",
+                "80000000",
+                "energy_now",
+                "48000000",
+                "voltage_now",
+                "12000000",
+                "charge_control_start_threshold",
+                str(initial_start),
+                "charge_control_end_threshold",
+                str(initial_end),
+            ],
+            [],
+        )
+        self.testbed.set_property(
+            "/sys/class/power_supply/BAT0",
+            "CHARGE_LIMIT",
+            f"{limit_start},{limit_end}",
+        )
+
+        self.start_daemon()
+        devs = self.proxy.EnumerateDevices()
+        self.assertEqual(len(devs), 1)
+        bat0_up = devs[0]
+
+        self.assertEqual(
+            self.get_dbus_dev_property(bat0_up, "ChargeThresholdSupported"), True
+        )
+        self.assertEqual(
+            self.get_dbus_dev_property(bat0_up, "ChargeStartThreshold"), limit_start
+        )
+        self.assertEqual(
+            self.get_dbus_dev_property(bat0_up, "ChargeEndThreshold"), limit_end
+        )
+
+        self.enable_charge_limits(bat0_up, True)
+        self.assertEqual(
+            self.get_dbus_dev_property(bat0_up, "ChargeThresholdEnabled"), True
+        )
+        with open("/sys/class/power_supply/BAT0/charge_control_start_threshold") as fp:
+            self.assertEqual(fp.read(), str(limit_start))
+        with open("/sys/class/power_supply/BAT0/charge_control_end_threshold") as fp:
+            self.assertEqual(fp.read(), str(limit_end))
+
+        # The daemon logs each threshold write as it happens. check_line_re()
+        # consumes the captured log front-to-back, so matching the expected
+        # writes in sequence fails if the daemon wrote them in the wrong order:
+        # the out-of-order line is consumed by the first lookup, and the second
+        # lookup then times out searching for a line that is no longer there.
+        for wtype, wvalue in expected_order:
+            self.daemon_log.check_line_re(
+                rf"Writing charge threshold: type={wtype}, value={wvalue}\b",
+                timeout=5,
+                failmsg=f"expected charge threshold write type={wtype} "
+                f"value={wvalue} to be the next one written",
+            )
+
+        self.stop_daemon()
+
+    def test_battery_charge_limit_write_order_end_first(self):
+        """New range sits entirely above the old one (old 10/50, new 60/80).
+
+        Writing the start threshold first would momentarily leave the kernel
+        with start(60) >= end(50), so the end threshold must be written first.
+        """
+        self._check_charge_limit_write_order(
+            10, 50, 60, 80, expected_order=[("end", 80), ("start", 60)]
+        )
+
+    def test_battery_charge_limit_write_order_start_first(self):
+        """New range sits entirely below the old one (old 90/100, new 10/20).
+
+        Writing the end threshold first would momentarily leave the kernel with
+        start(90) >= end(20), so the start threshold must be written first.
+        """
+        self._check_charge_limit_write_order(
+            90, 100, 10, 20, expected_order=[("start", 10), ("end", 20)]
+        )
+
     def test_battery_charge_limit_supported_polkit_not_allowed(self):
         """Battery with charge_control_start/end_threshold supported"""
 
