@@ -2,10 +2,12 @@ ACTION=="remove", GOTO="battery_end"
 
 SUBSYSTEM=="power_supply", TEST=="charge_control_start_threshold", \
   IMPORT{builtin}="hwdb 'battery:$kernel:$attr{model_name}:$attr{[dmi/id]modalias}'", \
+  ENV{UP_SYS_VENDOR}="$attr{[dmi/id]sys_vendor}", \
   GOTO="battery_end"
 
 SUBSYSTEM=="power_supply", TEST=="charge_control_end_threshold", \
   IMPORT{builtin}="hwdb 'battery:$kernel:$attr{model_name}:$attr{[dmi/id]modalias}'", \
+  ENV{UP_SYS_VENDOR}="$attr{[dmi/id]sys_vendor}", \
   GOTO="battery_end"
 
 LABEL="battery_end"
