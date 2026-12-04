@@ -354,6 +354,7 @@ up_device_supply_battery_refresh (UpDevice *device,
 	GUdevDevice *native;
 	UpBatteryInfo info = { 0 };
 	UpBatteryValues values = { 0 };
+	const gchar *sys_vendor = NULL;
 	g_autofree gchar *vendor = NULL;
 	g_autofree gchar *model = NULL;
 	g_autofree gchar *serial = NULL;
@@ -428,6 +429,22 @@ up_device_supply_battery_refresh (UpDevice *device,
 		g_debug ("charge_types attribute is found, set charge_control_supported to TRUE");
 		info.charge_control_supported = TRUE;
 		self->charge_threshold_by_charge_type = TRUE;
+	}
+
+	/* QUIRK: BIOS enforced charge threshold for Dell laptops */
+	sys_vendor = g_udev_device_get_property (native, "UP_SYS_VENDOR");
+	if (g_strcmp0 (sys_vendor, "Dell Inc.") == 0) {
+		/* If the charge_types is Adaptive,Trickle or Fast, set charge_control_supported to FALSE
+		 * since the user set up the battery charge feature in the BIOS.
+		 * Trickle: Primarily AC Use
+		 * Fast: Express Charge
+		 * Adaptive: Adaptive */
+		if (values.charge_strategy == UP_DEVICE_CHARGE_STRATEGIES_TRICKLE ||
+		    values.charge_strategy == UP_DEVICE_CHARGE_STRATEGIES_FAST ||
+		    values.charge_strategy == UP_DEVICE_CHARGE_STRATEGIES_ADAPTIVE) {
+			info.charge_control_supported = FALSE;
+			info.charge_control_enabled = FALSE;
+		}
 	}
 
 	/* NOTE: We used to warn about full > design, but really that is perfectly fine to happen. */
