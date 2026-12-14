@@ -359,7 +359,6 @@ up_device_supply_battery_refresh (UpDevice *device,
 	g_autofree gchar *model = NULL;
 	g_autofree gchar *serial = NULL;
 	g_autofree gchar *technology = NULL;
-	g_autofree gchar *capacity_level = NULL;
 
 	native = G_UDEV_DEVICE (up_device_get_native (device));
 
@@ -460,9 +459,6 @@ up_device_supply_battery_refresh (UpDevice *device,
 	values.voltage = g_udev_device_get_sysfs_attr_as_double_uncached (native, "voltage_now") / 1000000.0;
 	if (values.voltage < 0.01)
 		values.voltage = g_udev_device_get_sysfs_attr_as_double_uncached (native, "voltage_avg") / 1000000.0;
-
-	capacity_level = up_make_safe_string (get_sysfs_attr_uncached (native, "capacity_level"));
-	values.capacity_level = capacity_level;
 
 	switch (values.units) {
 	case UP_BATTERY_UNIT_CHARGE:

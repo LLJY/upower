@@ -405,7 +405,6 @@ up_device_battery_report (UpDeviceBattery *self,
 		      "energy-rate", values->energy.rate,
 		      "time-to-empty", time_to_empty,
 		      "time-to-full", time_to_full,
-		      "capacity-level", values->capacity_level,
 		      "charge-strategy", values->charge_strategy,
 		      /* XXX: Move "update-time" updates elsewhere? */
 		      "update-time", (guint64) g_get_real_time () / G_USEC_PER_SEC,
@@ -637,7 +636,6 @@ up_device_battery_update_info (UpDeviceBattery *self, UpBatteryInfo *info)
 			      "charge-strategies-supported", 0,
 			      "voltage-min-design", (gdouble) 0.0,
 			      "voltage-max-design", (gdouble) 0.0,
-			      "capacity-level", NULL,
 		              NULL);
 	}
 }

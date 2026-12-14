@@ -67,7 +67,6 @@ typedef struct {
 	gdouble percentage;
 	gdouble voltage;
 	gdouble temperature;
-	gchar *capacity_level;
 	UpDeviceChargeStrategies charge_strategy;
 } UpBatteryValues;
 

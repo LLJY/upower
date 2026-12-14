@@ -96,7 +96,6 @@ enum {
 	PROP_CHARGE_THRESHOLD_SUPPORTED,
 	PROP_VOLTAGE_MIN_DESIGN,
 	PROP_VOLTAGE_MAX_DESIGN,
-	PROP_CAPACITY_LEVEL,
 	PROP_LAST
 };
 
@@ -273,7 +272,6 @@ up_device_to_text (UpDevice *device)
 	const gchar *vendor;
 	const gchar *model;
 	const gchar *serial;
-	const gchar *capacity_level;
 	UpDeviceKind kind;
 	gboolean is_display;
 	UpDeviceLevel battery_level;
@@ -349,16 +347,6 @@ up_device_to_text (UpDevice *device)
 			g_string_append_printf (string, "    voltage-min-design:  %g V\n", up_exported_device_get_voltage_min_design (priv->proxy_device));
 		if (up_exported_device_get_voltage_max_design (priv->proxy_device) > 0)
 			g_string_append_printf (string, "    voltage-max-design:  %g V\n", up_exported_device_get_voltage_max_design (priv->proxy_device));
-
-		/* Eliminate the display of the deprecation warning specific to the CapacityLevel property. */
-		/* DEPRECATED. This property is deprecated since it is duplicated from the 'BatteryLevel' property. */
-		#pragma GCC diagnostic push
-		#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-		capacity_level = up_exported_device_get_capacity_level (priv->proxy_device);
-		#pragma GCC diagnostic pop
-
-		if (capacity_level != NULL && capacity_level[0] != '\0')
-			g_string_append_printf (string, "    capacity-level:      %s\n", capacity_level);
 	}
 	if (kind == UP_DEVICE_KIND_BATTERY ||
 	    kind == UP_DEVICE_KIND_MONITOR)
@@ -751,14 +739,6 @@ up_device_set_property (GObject *object, guint prop_id, const GValue *value, GPa
 	case PROP_VOLTAGE_MAX_DESIGN:
 		up_exported_device_set_voltage_max_design (device->priv->proxy_device, g_value_get_double (value));
 		break;
-	/* Eliminate the display of the deprecation warning specific to the CapacityLevel property. */
-	/* DEPRECATED. This property is deprecated since it is duplicated from the 'BatteryLevel' property. */
-	#pragma GCC diagnostic push
-	#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-	case PROP_CAPACITY_LEVEL:
-		up_exported_device_set_capacity_level (device->priv->proxy_device, g_value_get_string (value));
-		break;
-	#pragma GCC diagnostic pop
 	default:
 		G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
 		break;
@@ -898,14 +878,6 @@ up_device_get_property (GObject *object, guint prop_id, GValue *value, GParamSpe
 	case PROP_VOLTAGE_MAX_DESIGN:
 		g_value_set_double (value, up_exported_device_get_voltage_max_design (device->priv->proxy_device));
 		break;
-	/* Eliminate the display of the deprecation warning specific to the CapacityLevel property. */
-	/* DEPRECATED. This property is deprecated since it is duplicated from the 'BatteryLevel' property. */
-	#pragma GCC diagnostic push
-	#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-	case PROP_CAPACITY_LEVEL:
-		g_value_set_string (value, up_exported_device_get_capacity_level (device->priv->proxy_device));
-		break;
-	#pragma GCC diagnostic pop
 	default:
 		G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
 		break;
@@ -1408,23 +1380,6 @@ up_device_class_init (UpDeviceClass *klass)
 					 g_param_spec_double ("voltage-max-design", NULL, NULL,
 							      0.0, G_MAXDOUBLE, 0.0,
 							      G_PARAM_READWRITE));
-
-	/**
-	 * UpDevice:capacity-level:
-	 *
-	 * Coarse representation of battery capacity. The value is one of the following:
-	 * Unknown, Critical, Low, Normal, High, and Full.
-	 *
-	 * Since: 1.90.10
-	 *
-	 * DEPRECATED.
-	 * This property is deprecated since it is duplicated from the 'BatteryLevel' property.
-	 **/
-	g_object_class_install_property (object_class,
-					 PROP_CAPACITY_LEVEL,
-					 g_param_spec_string ("capacity-level",
-							      NULL, NULL, NULL,
-							      G_PARAM_READWRITE | G_PARAM_DEPRECATED));
 }
 
 static void
