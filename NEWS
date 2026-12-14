@@ -1,3 +1,21 @@
+Version 1.91.6
+--------------
+Released: 2026-12-14
+
+- Feature: Expose and set up the system charge strategy (For example: Linux charge_types) (!289, #275)
+- Remove: Deprecated CapacityLevel D-Bus property (!366)
+- Fix: Fix for charge threshold settings (!364, #357, #360, #363, #371, #373, #375, #376)
+- Fix: Reorder the sequence of charge `start` and `end` threshold settings
+- Fix: Add Dell quirk to disable charge thresholds when BIOS-enforced 
+- Fix: Sync state on external keyboard backlight brightness changes (!363, !355, #364)
+- Fix: Clamp out-of-range keyboard backlight brightness values (!362, #367)
+- Fix: Improve handling Logitech `online` and `status` attributes (!361, #366)
+- Fix: Destroy keyboard backlight I/O watch before closing its fd (!356, #365)
+- Fix: Migrate the enum definitions to the client library (!358)
+- Fix: Watch all detected lid switch devices (!353, #361)
+- Fix: Improvements to upower's CriticalAction handling w/ logind (!354)
+- Fix: Show or hide composite KbdBacklight object based on device availability (!350, #359)
+
 Version 1.91.5
 --------------
 Released: 2026-10-05
