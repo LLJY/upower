@@ -279,8 +279,9 @@ up_test_history_func (void)
 	g_assert_cmpint (array->len, ==, 2);
 	g_ptr_array_unref (array);
 
-	/* unref */
+	/* unref, and wait for its final save */
 	g_object_unref (history);
+	up_history_flush ();
 
 	/* remove these test files */
 	up_test_history_remove_temp_files ();
