@@ -35,6 +35,7 @@
 #include <locale.h>
 
 #include "up-daemon.h"
+#include "up-history.h"
 
 #define DEVKIT_POWER_SERVICE_NAME "org.freedesktop.UPower"
 
@@ -50,6 +51,9 @@ up_state_free (UpState *state)
 
 	g_clear_object (&state->daemon);
 	g_clear_pointer (&state->loop, g_main_loop_unref);
+
+	/* write what the devices queued as they went away */
+	up_history_flush ();
 
 	g_free (state);
 }
@@ -145,21 +149,25 @@ up_main_log_handler_cb (const gchar *log_domain, GLogLevelFlags log_level,
 {
 	gchar str_time[255];
 	time_t the_time;
+	struct tm tm;
+	gint color;
 
-	/* header always in green */
+	/* history files are saved from a worker thread, which logs too */
 	time (&the_time);
-	strftime (str_time, 254, "%H:%M:%S", localtime (&the_time));
-	g_print ("%c[%dmTI:%s\t", 0x1B, 32, str_time);
+	localtime_r (&the_time, &tm);
+	strftime (str_time, 254, "%H:%M:%S", &tm);
 
-	/* critical is also in red */
+	/* critical is also in red, debug in blue */
 	if (log_level == G_LOG_LEVEL_CRITICAL ||
 	    log_level == G_LOG_LEVEL_WARNING ||
-	    log_level == G_LOG_LEVEL_ERROR) {
-		g_print ("%c[%dm%s\n%c[%dm", 0x1B, 31, message, 0x1B, 0);
-	} else {
-		/* debug in blue */
-		g_print ("%c[%dm%s\n%c[%dm", 0x1B, 34, message, 0x1B, 0);
-	}
+	    log_level == G_LOG_LEVEL_ERROR)
+		color = 31;
+	else
+		color = 34;
+
+	/* header always in green; one call keeps the line whole */
+	g_print ("%c[%dmTI:%s\t%c[%dm%s\n%c[%dm",
+		 0x1B, 32, str_time, 0x1B, color, message, 0x1B, 0);
 }
 
 /**

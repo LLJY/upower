@@ -4098,11 +4098,13 @@ class Tests(dbusmock.DBusTestCase):
         self.testbed.set_attribute(bat0, "serial_number", "002")
         self.testbed.uevent(bat0, "change")
 
-        # This saves the old history, and then opens a new one
-        self.daemon_log.check_line_re(
+        # This saves the old history, and then opens a new one. The history
+        # is written from a worker thread, so the two can log in either order.
+        lines = self.daemon_log.check_line_re(
             "saved .*/history-time-empty-Fake_Battery-80-001.dat", timeout=1
         )
-        self.daemon_log.check_line("using id: Fake_Battery-90-002", timeout=1)
+        if not any(b"using id: Fake_Battery-90-002" in l for l in lines):
+            self.daemon_log.check_line("using id: Fake_Battery-90-002", timeout=1)
 
         # Only happens once
         self.daemon_log.check_no_line("using id:", wait=1.0)

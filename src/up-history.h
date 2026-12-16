@@ -87,6 +87,7 @@ gboolean	 up_history_set_voltage_data		(UpHistory		*history,
 void		 up_history_set_max_data_age		(UpHistory		*history,
 							 guint			 max_data_age);
 gboolean	 up_history_save_data			(UpHistory		*history);
+gboolean	 up_history_flush			(void);
 
 void		 up_history_set_directory		(UpHistory		*history,
 							 const gchar		*dir);

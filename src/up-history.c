@@ -23,6 +23,7 @@
 
 #include <stdlib.h>
 #include <stdio.h>
+#include <string.h>
 #include <math.h>
 #include <glib/gi18n.h>
 #include <gio/gio.h>
@@ -415,12 +416,128 @@ up_history_set_directory (UpHistory *history, const gchar *dir)
 	g_mkdir_with_parents (dir, 0755);
 }
 
+/*
+ * History files are written by one worker thread, in order, so that a slow
+ * fsync() never stalls the main loop and every D-Bus client waiting on it.
+ * Contents the worker has not written yet stay in pending_writes, where a
+ * history loading the same file finds them.
+ */
+static GMutex		 pending_lock;
+static GHashTable	*pending_writes;	/* filename -> GBytes */
+static GThreadPool	*writer_pool;
+static gboolean		 write_failed;
+
+/**
+ * up_history_write_func:
+ **/
+static void
+up_history_write_func (gpointer data, gpointer user_data)
+{
+	g_autofree gchar *filename = data;
+	g_autoptr (GBytes) contents = NULL;
+	g_autoptr (GError) error = NULL;
+	gboolean ret;
+	GBytes *pending;
+
+	g_mutex_lock (&pending_lock);
+	pending = g_hash_table_lookup (pending_writes, filename);
+	if (pending != NULL)
+		contents = g_bytes_ref (pending);
+	g_mutex_unlock (&pending_lock);
+
+	/* an earlier request already wrote the newest contents */
+	if (contents == NULL)
+		return;
+
+	ret = g_file_set_contents_full (filename,
+					g_bytes_get_data (contents, NULL),
+					g_bytes_get_size (contents),
+					G_FILE_SET_CONTENTS_CONSISTENT, 0640, &error);
+	if (ret)
+		g_debug ("saved %s", filename);
+	else
+		g_warning ("failed to set data: %s", error->message);
+
+	/* keep newer contents queued while this write ran */
+	g_mutex_lock (&pending_lock);
+	if (!ret)
+		write_failed = TRUE;
+	if (g_hash_table_lookup (pending_writes, filename) == contents)
+		g_hash_table_remove (pending_writes, filename);
+	g_mutex_unlock (&pending_lock);
+}
+
+/**
+ * up_history_queue_write:
+ **/
+static void
+up_history_queue_write (const gchar *filename, gchar *contents)
+{
+	g_mutex_lock (&pending_lock);
+	if (pending_writes == NULL)
+		pending_writes = g_hash_table_new_full (g_str_hash, g_str_equal, g_free,
+							(GDestroyNotify) g_bytes_unref);
+	if (writer_pool == NULL)
+		writer_pool = g_thread_pool_new (up_history_write_func, NULL,
+						 1, FALSE, NULL);
+	g_hash_table_replace (pending_writes, g_strdup (filename),
+			      g_bytes_new_take (contents, strlen (contents)));
+	g_thread_pool_push (writer_pool, g_strdup (filename), NULL);
+	g_mutex_unlock (&pending_lock);
+}
+
+/**
+ * up_history_dup_pending:
+ **/
+static gchar *
+up_history_dup_pending (const gchar *filename)
+{
+	GBytes *pending = NULL;
+	gchar *data = NULL;
+
+	g_mutex_lock (&pending_lock);
+	if (pending_writes != NULL)
+		pending = g_hash_table_lookup (pending_writes, filename);
+	if (pending != NULL)
+		data = g_strndup (g_bytes_get_data (pending, NULL),
+				  g_bytes_get_size (pending));
+	g_mutex_unlock (&pending_lock);
+	return data;
+}
+
+/**
+ * up_history_flush:
+ *
+ * Waits until every queued history file is on disk.
+ *
+ * Return value: %FALSE if a write failed since the last flush.
+ **/
+gboolean
+up_history_flush (void)
+{
+	GThreadPool *pool;
+	gboolean ret;
+
+	g_mutex_lock (&pending_lock);
+	pool = g_steal_pointer (&writer_pool);
+	g_mutex_unlock (&pending_lock);
+
+	if (pool != NULL)
+		g_thread_pool_free (pool, FALSE, TRUE);
+
+	g_mutex_lock (&pending_lock);
+	ret = !write_failed;
+	write_failed = FALSE;
+	g_mutex_unlock (&pending_lock);
+	return ret;
+}
+
 /**
  * up_history_array_to_file:
  * @list: a valid #GPtrArray instance
  * @filename: a filename
  *
- * Saves a copy of the list to a file
+ * Queues a copy of the list to be saved to a file
  **/
 static gboolean
 up_history_array_to_file (UpHistory *history, GPtrArray *list, const gchar *filename)
@@ -430,7 +547,6 @@ up_history_array_to_file (UpHistory *history, GPtrArray *list, const gchar *file
 	gchar *part;
 	GString *string;
 	gboolean ret = TRUE;
-	GError *error = NULL;
 	gint64 time_now;
 	guint time_item;
 	guint cull_count = 0;
@@ -468,14 +584,7 @@ up_history_array_to_file (UpHistory *history, GPtrArray *list, const gchar *file
 		goto out;
 	}
 
-	/* save to disk */
-	ret = g_file_set_contents_full (filename, part, -1, G_FILE_SET_CONTENTS_CONSISTENT, 0640, &error);
-	if (!ret) {
-		g_warning ("failed to set data: %s", error->message);
-		g_error_free (error);
-		goto out;
-	}
-	g_debug ("saved %s", filename);
+	up_history_queue_write (filename, g_steal_pointer (&part));
 
 out:
 	g_free (part);
@@ -500,15 +609,19 @@ up_history_array_from_file (GPtrArray *list, const gchar *filename)
 	guint length;
 	UpHistoryItem *item;
 
+	/* contents still queued for writing are newer than the file */
+	data = up_history_dup_pending (filename);
+	ret = data != NULL;
+
 	/* do we exist */
-	ret = g_file_test (filename, G_FILE_TEST_EXISTS);
-	if (!ret) {
+	if (!ret && !g_file_test (filename, G_FILE_TEST_EXISTS)) {
 		g_debug ("failed to get data from %s as file does not exist", filename);
 		goto out;
 	}
 
 	/* get contents */
-	ret = g_file_get_contents (filename, &data, NULL, &error);
+	if (!ret)
+		ret = g_file_get_contents (filename, &data, NULL, &error);
 	if (!ret) {
 		g_warning ("failed to get data: %s", error->message);
 		g_error_free (error);
@@ -541,10 +654,10 @@ out:
 }
 
 /**
- * up_history_save_data:
+ * up_history_queue_save:
  **/
-gboolean
-up_history_save_data (UpHistory *history)
+static gboolean
+up_history_queue_save (UpHistory *history)
 {
 	gboolean ret = FALSE;
 	gchar *filename_rate = NULL;
@@ -592,12 +705,28 @@ out:
 }
 
 /**
+ * up_history_save_data:
+ *
+ * Saves the history and waits until it is on disk.
+ **/
+gboolean
+up_history_save_data (UpHistory *history)
+{
+	gboolean ret;
+
+	ret = up_history_queue_save (history);
+	if (!up_history_flush ())
+		ret = FALSE;
+	return ret;
+}
+
+/**
  * up_history_schedule_save_cb:
  **/
 static gboolean
 up_history_schedule_save_cb (UpHistory *history)
 {
-	up_history_save_data (history);
+	up_history_queue_save (history);
 	g_clear_pointer (&history->priv->save_source, g_source_destroy);
 	return FALSE;
 }
@@ -977,7 +1106,7 @@ up_history_finalize (GObject *object)
 	/* save */
 	g_clear_pointer (&history->priv->save_source, g_source_destroy);
 	if (history->priv->id != NULL)
-		up_history_save_data (history);
+		up_history_queue_save (history);
 
 	g_ptr_array_unref (history->priv->data_rate);
 	g_ptr_array_unref (history->priv->data_charge);
